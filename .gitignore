@@ -1,0 +1,28 @@
+# dependencies
+node_modules/
+
+# environment variables (keep only the example)
+.env*
+!.env.example
+
+# vercel / supabase local state
+.vercel/
+supabase/.temp/
+supabase/.branches/
+
+# build / test output
+coverage/
+dist/
+*.tsbuildinfo
+
+# database dumps and data exports (never commit backups)
+*.dump
+*.sql.gz
+*.csv
+!tests/fixtures/**/*.csv
+
+# OS / editor
+.DS_Store
+.idea/
+.vscode/
+npm-debug.log*

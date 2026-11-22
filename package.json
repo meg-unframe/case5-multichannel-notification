@@ -1,0 +1,44 @@
+{
+  "name": "case5-multichannel-notification",
+  "version": "0.1.0",
+  "private": true,
+  "description": "案件5（模擬案件）: Gmail・LINE の問い合わせを Claude で分類し、Slack と LINE に通知する",
+  "type": "module",
+  "engines": {
+    "node": "24.x"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint .",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:integration": "vitest run --config vitest.integration.config.ts",
+    "db:start": "supabase start -x gotrue,realtime,storage-api,imgproxy,kong,mailpit,postgrest,studio,edge-runtime,logflare,vector,supavisor",
+    "db:start:api": "supabase start -x gotrue,realtime,storage-api,imgproxy,mailpit,studio,edge-runtime,logflare,vector,supavisor",
+    "db:stop": "supabase stop",
+    "db:status": "supabase status",
+    "db:reset": "supabase db reset",
+    "db:test": "supabase test db",
+    "db:types": "supabase gen types typescript --local > src/lib/db/database.types.ts",
+    "eval:classify": "node --env-file-if-exists=.env.local --import tsx scripts/eval-classifier.ts",
+    "notify:test": "node --env-file-if-exists=.env.local --import tsx scripts/send-test-notification.ts",
+    "gmail:watch": "node --env-file-if-exists=.env.local --import tsx scripts/gmail-watch.ts"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.12.0",
+    "@supabase/supabase-js": "^2.119.2",
+    "@vercel/functions": "^3.11.3",
+    "google-auth-library": "^11.3.4",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@types/node": "^24.19.2",
+    "eslint": "^10.15.0",
+    "supabase": "^3.2.0",
+    "tsx": "^4.23.15",
+    "typescript": "^6.0.3",
+    "typescript-eslint": "^8.73.0",
+    "vitest": "^5.1.1"
+  }
+}
