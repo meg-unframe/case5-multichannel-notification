@@ -4,7 +4,9 @@
 
 > 既存の案件1〜4や実店舗のデータは使わない。テストデータはすべて架空のもの。
 
-## 構成（予定）
+運用の手順（運用マニュアル、API キーのローテーション、無料の監視、Phase2 の提案）は [docs/operations.md](docs/operations.md) にまとめている。
+
+## 構成
 
 ```
 Gmail → Cloud Pub/Sub ─┐
@@ -39,7 +41,7 @@ cp .env.example .env.local   # 値は .env.local にだけ書く（Git 管理外
 |---|---|
 | `npm run typecheck` | 型チェック |
 | `npm run lint` | ESLint |
-| `npm test` | テスト（外部サービスには接続しない） |
+| `npm test` | テスト（外部サービスには接続しない。2026-11-30 時点で340件） |
 
 ## データベース（Supabase）
 
@@ -246,16 +248,32 @@ Vercel Cron は本番のデプロイでだけ動き、失敗しても再実行�
 | 分類・通知が一時的に失敗した | 1分後・2分後に再試行。受信から3分を過ぎたクレームは待ち時間を無視して取り直す |
 | 3分を過ぎても未通知 | 警告用チャンネルに警告（担当者が確認） |
 
-実際の時間は、フェーズ8の通しテストで計測する。
+本番では、LINE で受けたクレームが受信と同じ分（1分以内）に責任者の LINE へ届いた（2026-11-25）。
 
-### Gmail の watch の初回登録
+### Gmail の接続（初回）
+
+Gmail は**案件5専用の Google アカウント**だけを接続する。個人用・業務用の既存アカウントは接続しない（受信したメールが Claude と Slack に送られるため）。
+
+1. Google Cloud で OAuth クライアント（種類は「デスクトップ アプリ」）を作り、同意画面のスコープに `gmail.readonly` だけを追加して、専用アカウントをテストユーザーに登録する
+2. Pub/Sub のトピックを作成し、`gmail-api-push@system.gserviceaccount.com` に発行の権限を付ける。push 用のサービスアカウント（ロール・キーなし）を作り、push 購読（OIDC 認証、送信先と audience は `/api/webhooks/gmail` の URL）を作る
+3. リフレッシュトークンを取得して `.env.local` に保存し、Vercel の環境変数にも登録して再デプロイする
+4. watch を登録する
 
 ```bash
+# 3. リフレッシュトークンの取得（127.0.0.1 で応答を待ち、PKCE と state で認可する。トークンは表示しない）
+node --env-file-if-exists=.env.local --import tsx scripts/gmail-auth.ts                       # 実行内容の確認だけ
+node --env-file-if-exists=.env.local --import tsx scripts/gmail-auth.ts --confirm             # 認可して保存する
+node --env-file-if-exists=.env.local --import tsx scripts/gmail-auth.ts --confirm --overwrite # 保存済みの値を置き換える
+
+# 4. watch の登録
 npm run gmail:watch                # 実行内容の確認だけ（接続しない）
 npm run gmail:watch -- --confirm   # watch を登録し、取り込みの基準位置と有効期限を Supabase に記録する
 ```
 
-Pub/Sub のトピックを作成し、`gmail-api-push@system.gserviceaccount.com` に発行の権限を付けてから実行する。以降は daily の Cron が毎日更新する。
+- 認可の URL は、**専用アカウントだけでログインした Chrome のシークレット ウィンドウ**で開く（ほかのアカウントを誤って選ばないため）。認可の待ち時間は5分
+- watch は7日で切れるが、daily の Cron が毎日更新する
+- 同意画面が「テスト中」のままなので、**リフレッシュトークンは7日で失効する**。失効したら手順3から取り直す（watch の登録はやり直さなくてよい）
+- 自分宛てに送ったメール（`SENT`）と迷惑メール（`SPAM`）は取り込まない。迷惑メールから受信トレイに戻したメールも、新しく届いたメールではないため取り込まれない。テストは別の架空アカウントから送り、送信元を専用アカウントの連絡先に登録しておく
 
 ## ローカル通しテスト
 
@@ -277,11 +295,31 @@ npm run test:integration  # tests/integration/（データベースを共有す�
 
 **安全装置**（`tests/integration/setup.ts`）: 通しテストでは fetch を常に包み、ローカルの Supabase 以外への通信を止める。本物らしい Anthropic の API キーが環境変数にあればテストを止める。ローカルの Supabase の API キー（ローカル専用の既定値）は Kong の設定から実行時に読み、表示しない。Vault に登録するテスト用の値と pg_cron のジョブは、テストの後に消す。
 
+## 本番での動作確認（フェーズ8）
+
+Vercel（Hobby、リージョン hnd1）と Supabase（Free）の本番環境で確かめた結果。テストデータはすべて架空のもの。
+
+| 項目 | 結果 |
+|---|---|
+| LINE の受信 → 分類 → Slack | 成功（2026-11-25。賃貸 確信度0.92、クレーム 確信度0.97） |
+| クレーム → 責任者の LINE | 成功（2026-11-25。受信と同じ分に通知） |
+| Gmail の受信（Pub/Sub）→ 分類 → Slack | 成功（2026-11-30。賃貸 確信度0.95 → 賃貸用チャンネル） |
+| Slack 5チャンネル・LINE への送信 | 成功（`notify:test` と各チャンネルへの直接送信） |
+| 毎分の tick（pg_cron → pg_net → `/api/cron/tick`） | 成功（毎分 202） |
+| daily の Cron（Gmail watch の更新） | 成功（watch の有効期限が更新されている） |
+
+本番では確かめていないもの（ローカル通しテストと実際の API での評価で確認済み）:
+
+- 売買・内見の振り分け、「要確認」（確信度0.6未満）、重複の排除
+- Gmail で届いたクレームの LINE 緊急通知（LINE で届いたクレームでは確認済み）
+- 22件をまとめて流すテスト（Slack と LINE に実際に送られ、LINE は月200通の上限があるため）
+
 ## 無料枠の制約と対応
 
 - Vercel Hobby の Cron は 1 日 1 回まで → 毎分の処理は Supabase の pg_cron から起動する
 - 緊急通知の 5 分以内 → Webhook 受信時にその場で処理し、失敗分は毎分の再処理で拾う
 - Supabase Free は 1 週間アクセスがないと一時停止される
+- Google の同意画面は「テスト中」のまま（公開にはブランディングの設定と審査が必要）→ Gmail のリフレッシュトークンは7日で失効するため、取り直す
 
 ## 進捗
 
@@ -292,5 +330,5 @@ npm run test:integration  # tests/integration/（データベースを共有す�
 - [x] フェーズ5: Slack・LINE 通知と二重送信の防止（実際の送信確認はフェーズ8）
 - [x] フェーズ6: tick・daily の処理、受信したその場での処理（本番への反映・時間の計測はフェーズ8）
 - [x] フェーズ7: ローカル結合テスト・障害を起こすテスト（41件。クレームの再試行の不具合を発見・修正）
-- [ ] フェーズ8: プレビュー環境へのデプロイと 22 件の通しテスト
-- [ ] フェーズ9: 運用手順書
+- [x] フェーズ8: 本番へのデプロイと、受信から通知までの確認（LINE・Gmail とも成功。22件の一括テストは本番では行わず、ローカル通しテストと実際の API での評価で確認）
+- [x] フェーズ9: 運用手順書（[docs/operations.md](docs/operations.md)。未検証の項目は手順書の5章に明記）
